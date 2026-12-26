@@ -60,6 +60,7 @@ those who use Smooth: what they will notice, in plain words.
 - A copy of more than 500 files is kept whole.
 - "Run as administrator" keeps what a shortcut hands to its program.
 - Steam games are in Start once, not twice.
+- A picture with transparency is in the clipboard list once, also when a program copies it a second time without.
 
 More than fifty people made this version. For the languages, thank you @AlexBrin, @ltwpzhg3794-cmyk, @NikolaJyun, @giorno3247, @nazunamoe,
 @networkchannel, @pavelsiller, @ardakrt, @aquirozdev, @DeadforKen, @miguepaintball, @VitorAf0nso, @luh3o, @recn1, @23xjzjdfqif123175,
