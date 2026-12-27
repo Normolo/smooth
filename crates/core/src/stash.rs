@@ -182,6 +182,20 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
     TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p) && keys.is_some_and(|s| s <= 60)
 }
 
+/// Is `flat` the picture `clear` without its transparency? Both are premultiplied BGRA of the same size.
+/// Programs differ in what they put behind it: white, black, or the colour that a clear pixel happens to have.
+/// All of these lie between the pixel on black and the pixel on white.
+pub fn is_flat_copy(clear: &[u8], flat: &[u8]) -> bool {
+    let (clear, flat) = (clear.as_chunks::<4>().0, flat.as_chunks::<4>().0);
+    clear.len() == flat.len()
+        && clear.iter().any(|c| c[3] > 0)
+        && clear.iter().zip(flat).all(|(c, f)| {
+            // Half-clear pixels were rounded, by whoever made them.
+            let (rest, slack) = (255 - c[3], (c[3] < 255) as u8);
+            f[3] == 255 && (0..3).all(|i| (c[i].saturating_sub(slack)..=c[i].saturating_add(rest).saturating_add(slack)).contains(&f[i]))
+        })
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(serialize_with = "lasting")]
@@ -218,6 +232,15 @@ impl Stash {
         let image = new.is_image();
         self.items.insert(0, new);
         self.trim(image)
+    }
+    /// A better version of something that was just copied takes its place. Returns image files that fell out.
+    pub fn replace(&mut self, old: &StashKind, new: &StashKind) -> Vec<String> {
+        let Some(i) = self.items.iter().position(|x| x.kind == *old && x.kind != *new && !x.pinned) else { return vec![] };
+        if self.items.iter().any(|x| x.kind == *new) {
+            return images(&[self.items.remove(i)]);
+        }
+        let was = StashItem { kind: new.clone(), ..self.items[i].clone() };
+        images(&[std::mem::replace(&mut self.items[i], was)])
     }
     /// Let go of the oldest ones of a kind while there are too many. The newest always stays.
     fn trim(&mut self, image: bool) -> Vec<String> {
@@ -346,6 +369,38 @@ mod tests {
         s.push(image(1), 2, Some(Picture { shot: false, ..SHOT }));
         s.push(image(1), 3, None);
         assert_eq!((s.items.len(), s.items[0].picture), (1, Some(SHOT)));
+    }
+    #[test]
+    fn a_better_version_takes_the_place() {
+        let mut s = Stash::default();
+        s.push(image("flat"), 1, Some(SHOT));
+        let id = s.items[0].id;
+        assert_eq!(s.replace(&image("flat"), &image("clear")), ["flat.png"]);
+        s.push(image("clear"), 2, Some(SHOT));
+        assert_eq!((s.items.len(), s.items[0].id), (1, id), "one picture, and still the same one");
+        // Copied once more: the better version is already in the list.
+        s.push(image("flat"), 3, Some(SHOT));
+        assert_eq!(s.replace(&image("flat"), &image("clear")), ["flat.png"]);
+        assert_eq!((s.items.len(), s.items[0].id), (1, id));
+        s.items[0].pinned = true;
+        assert!(s.replace(&image("clear"), &image("other")).is_empty(), "what is pinned stays as it is");
+        assert!(s.replace(&image("gone"), &image("other")).is_empty());
+    }
+    #[test]
+    fn knows_a_picture_without_its_transparency() {
+        // Solid, half red (premultiplied), clear.
+        let clear = [10, 20, 30, 255, 0, 0, 128, 128, 0, 0, 0, 0];
+        let on = |half: [u8; 3], none: [u8; 3]| [10, 20, 30, 255, half[0], half[1], half[2], 255, none[0], none[1], none[2], 255];
+        assert!(is_flat_copy(&clear, &on([127, 127, 255], [255; 3])), "on white");
+        assert!(is_flat_copy(&clear, &on([0, 0, 127], [0; 3])), "on black, rounded down");
+        assert!(is_flat_copy(&clear, &on([0, 0, 255], [7, 8, 9])), "only the alpha is gone");
+        assert!(!is_flat_copy(&clear, &on([0, 0, 90], [0; 3])), "another red");
+        let mut other = on([127, 127, 255], [255; 3]);
+        other[0] += 1;
+        assert!(!is_flat_copy(&clear, &other), "another solid pixel");
+        assert!(!is_flat_copy(&clear, &clear), "nothing is flat here");
+        assert!(!is_flat_copy(&[0; 4], &[9, 9, 9, 255]), "nothing to tell it by");
+        assert!(!is_flat_copy(&clear, &[10, 20, 30, 255]), "another size");
     }
     #[test]
     fn finds() {

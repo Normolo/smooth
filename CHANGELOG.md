@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+### Fixed
+
+- A picture with transparency is in the clipboard list once, also when a program copies it a second time without.
+
 ## 0.6.0
 
 ### New

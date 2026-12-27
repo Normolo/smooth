@@ -6,7 +6,7 @@ use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
 use smooth_core::removal::Remove;
-use smooth_core::stash::{is_shot, Picture, StashKind};
+use smooth_core::stash::{is_flat_copy, is_shot, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -128,7 +128,22 @@ pub struct Copied {
     pub picture: Option<Picture>,
     /// A small version of a screenshot, to show at once.
     pub small: Option<Pixels>,
+    /// The same picture without its transparency, which came a moment before and is not needed any more.
+    pub instead: Option<StashKind>,
 }
+/// The picture that was copied last.
+struct Last {
+    path: PathBuf,
+    size: (u32, u32),
+    /// Some of it is transparent.
+    clear: bool,
+    /// It was not in the list before.
+    new: bool,
+    at: Instant,
+}
+/// Some programs hand over a picture in two steps, or have a helper that copies it again: once as a bitmap,
+/// which knows nothing of transparency, and once as a PNG. That takes them no longer than this.
+const TWICE: Duration = Duration::from_secs(2);
 
 /// Reads what was copied, when told that something was. Programs may take their time to hand it over,
 /// and a big picture takes a while to save.
@@ -137,6 +152,7 @@ pub fn clips(link: &Link) -> Sender<()> {
     let link = link.clone();
     thread("clipboard", move || {
         let mut sequence = 0;
+        let mut last = None;
         while rx.recv().is_ok() {
             // Of several in a row only the last is still there.
             while rx.try_recv().is_ok() {}
@@ -146,12 +162,12 @@ pub fn clips(link: &Link) -> Sender<()> {
             }
             // Asked first: the program may be gone once its picture has been read.
             let from = os::clipboard::owner_program().unwrap_or_default();
-            let plain = |kind| Some(Copied { kind, picture: None, small: None });
+            let plain = |kind| Some(Copied { kind, picture: None, small: None, instead: None });
             let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
-                os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
-                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from),
+                os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from, &mut last),
+                os::clipboard::Clip::Png(b) => keep_picture(&os::image::decode(&b, 0).ok()?, Some(&b), &from, &mut last),
             });
             if let Some(c) = c {
                 link.send(Msg::Copied(c));
@@ -164,7 +180,7 @@ pub fn clips(link: &Link) -> Sender<()> {
 pub const BIG: u32 = 720;
 /// Save a picture that was copied. It gets a name that says something wherever it is dragged to, in a
 /// folder of its own.
-fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
+fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str, last: &mut Option<Last>) -> Option<Copied> {
     let shot = is_shot(from, os::keys::since_snip());
     let dir = data_dir().join("stash");
     // The same picture gets the same name, so copying it twice keeps it once.
@@ -173,7 +189,17 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     // Versions before 0.4 had no folders.
     let old = own.with_extension("png");
     let there = || std::fs::read_dir(&own).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png"));
-    let path = match Some(old).filter(|o| o.exists()).or_else(there) {
+    let clear = p.bgra.as_chunks::<4>().0.iter().any(|q| q[3] < 255);
+    // Only one with and one without transparency can be the same picture and have different names.
+    let twin = last
+        .take()
+        .filter(|l| l.at.elapsed() < TWICE && l.size == (p.w, p.h) && l.clear != clear)
+        .filter(|l| os::image::load(&l.path.to_string_lossy(), 0).is_ok_and(|l| if clear { is_flat_copy(&p.bgra, &l.bgra) } else { is_flat_copy(&l.bgra, &p.bgra) }));
+    // The one with transparency is the one to keep.
+    let (better, worse) = if clear { (None, twin.filter(|l| l.new)) } else { (twin, None) };
+    let mut new = false;
+    let clear = clear || better.is_some();
+    let path = match better.map(|l| l.path).or_else(|| Some(old).filter(|o| o.exists())).or_else(there) {
         Some(p) => p,
         None => {
             std::fs::create_dir_all(&own).ok()?;
@@ -183,14 +209,17 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
                 Some(b) => smooth_core::store::write_atomic(&path, b).ok()?,
                 None => os::image::save_png(&path, p).ok()?,
             }
+            new = true;
             path
         }
     };
+    *last = Some(Last { path: path.clone(), size: (p.w, p.h), clear, new, at: Instant::now() });
     let k = (BIG as f32 / p.w.max(p.h) as f32).min(1.0);
     Some(Copied {
         picture: Some(Picture { w: p.w, h: p.h, bytes: path.metadata().map_or(0, |m| m.len()), shot }),
         small: shot.then(|| p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)),
         kind: StashKind::Image(path.to_string_lossy().into_owned()),
+        instead: worse.map(|l| StashKind::Image(l.path.to_string_lossy().into_owned())),
     })
 }
 

@@ -72,6 +72,10 @@ impl App {
         if !self.st.cfg.feeds.clipboard {
             return;
         }
+        if let Some(old) = &c.instead {
+            let gone = self.st.stash.replace(old, &c.kind);
+            self.forget_pictures(gone);
+        }
         let shot = c.picture.is_some_and(|p| p.shot);
         // Its editor copies after every stroke. Only the last version is worth keeping.
         let front = wins::foreground();
