@@ -1048,6 +1048,8 @@ pub struct Feeds {
     pub forget_days: u32,
     /// How many texts and files are remembered; pictures are fewer, see `Stash::pictures`.
     pub remember: usize,
+    /// Screen time counts the websites in a browser, not the browser.
+    pub sites: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1304,7 +1306,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS }
+        Self { github: String::new(), calendars: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS, sites: true }
     }
 }
 
